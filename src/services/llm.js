@@ -1,15 +1,37 @@
 const Anthropic = require('@anthropic-ai/sdk');
 const path = require('path');
 const { saveRejectedGrant } = require('../lib/db');
+const openrouter = require('./openrouter');
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 
+const PROVIDERS = {
+  anthropic: {
+    model: 'claude-haiku-5-5',
+    effort: 'low',
+    apiKeyEnv: 'ANTHROPIC_API_KEY'
+  },
+  openrouter: {
+    model: process.env.OPENROUTER_MODEL || 'anthropic/claude-haiku-5.5',
+    // An empty value omits the parameter, for models without reasoning.
+    effort: process.env.OPENROUTER_REASONING_EFFORT ?? 'low',
+    apiKeyEnv: 'OPENROUTER_API_KEY'
+  }
+};
+
+const PROVIDER = (process.env.LLM_PROVIDER || 'anthropic').trim().toLowerCase();
+if (!Object.hasOwn(PROVIDERS, PROVIDER)) {
+  throw new Error(`Unknown LLM_PROVIDER "${PROVIDER}": expected ${Object.keys(PROVIDERS).join(' or ')}`);
+}
+
 const CONFIG = {
+  PROVIDER,
+  API_KEY_ENV: PROVIDERS[PROVIDER].apiKeyEnv,
   MAX_TEXT_LENGTH: 50000,
   RETRY_COUNT: 3,
   RETRY_DELAY: 1000,
-  MODEL: 'claude-haiku-5-5',
+  MODEL: PROVIDERS[PROVIDER].model,
   MAX_TOKENS: 16000,
-  EFFORT: 'low',
+  EFFORT: PROVIDERS[PROVIDER].effort,
   REQUEST_TIMEOUT: 60000
 };
 
@@ -83,7 +105,7 @@ let fatalApiError = null;
 let client = null;
 
 // Created lazily so that tests (and code paths that never call the API) do
-// not need ANTHROPIC_API_KEY. The retry loop below owns all retries, so the
+// not need an API key. The retry loop below owns all retries, so the
 // SDK's own retries are disabled to avoid retrying twice.
 function getClient() {
   if (!client) {
@@ -93,6 +115,12 @@ function getClient() {
 }
 
 function defaultCreateMessage(params) {
+  if (CONFIG.PROVIDER === 'openrouter') {
+    return openrouter.createMessage(params, {
+      apiKey: process.env.OPENROUTER_API_KEY,
+      timeout: CONFIG.REQUEST_TIMEOUT
+    });
+  }
   return getClient().messages.create(params);
 }
 
@@ -102,12 +130,14 @@ function isFatalApiError(error) {
   if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
     return true;
   }
+  if (error instanceof openrouter.OpenRouterError) return error.fatal;
   const status = error.status;
   if (status === 401 || status === 403) return true;
   return /credit balance is too low/i.test(error.message || '');
 }
 
 function isRetryableApiError(error) {
+  if (error instanceof openrouter.OpenRouterError) return error.retryable;
   if (error instanceof Anthropic.APIConnectionError) return true;
   const status = error.status;
   return status === 429 || status === 529 || (typeof status === 'number' && status >= 500);
@@ -285,7 +315,8 @@ async function extractGrantInfo(text, url, dependencies = {}) {
       // Other 4xx API errors (e.g. a malformed request) will not succeed on retry;
       // malformed model output (JSON/validation errors) still gets another attempt.
       const isLastAttempt = attempt >= CONFIG.RETRY_COUNT ||
-        (error instanceof Anthropic.APIError && !isRetryableApiError(error));
+        ((error instanceof Anthropic.APIError || error instanceof openrouter.OpenRouterError) &&
+          !isRetryableApiError(error));
 
       if (isLastAttempt) {
         console.error(`Failed to extract grant info from ${url} after ${attempt} attempt(s):`, error.message);
@@ -311,6 +342,7 @@ async function extractGrantInfo(text, url, dependencies = {}) {
 
 module.exports = {
   extractGrantInfo,
+  createMessage: defaultCreateMessage,
   normalizeExtractionResult,
   isLlmUnavailable,
   resetLlmAvailability,
