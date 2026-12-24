@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Anthropic = require('@anthropic-ai/sdk');
+// Set before llm.js loads .env, so a local LLM_PROVIDER cannot change these tests.
+process.env.LLM_PROVIDER = 'anthropic';
 const {
   extractGrantInfo,
   isLlmUnavailable,

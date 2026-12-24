@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
  * Live check: fetch grant pages and run them through the LLM filter without
- * touching the database. Needs ANTHROPIC_API_KEY (env or .env).
+ * touching the database. Needs the API key of the provider set in LLM_PROVIDER (env or .env):
+ * ANTHROPIC_API_KEY (default) or OPENROUTER_API_KEY.
  *
  *   node scripts/check-grant-url.js <url> [<url>...]
  */
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
-const Anthropic = require('@anthropic-ai/sdk');
 const axios = require('axios');
 const cheerio = require('cheerio');
 const BaseScraper = require('../src/scrapers/baseScraper');
@@ -31,11 +31,11 @@ async function main() {
     console.error('Usage: node scripts/check-grant-url.js <url> [<url>...]');
     process.exit(1);
   }
-  if (!process.env.ANTHROPIC_API_KEY) {
-    console.error('ANTHROPIC_API_KEY is not set');
+  if (!process.env[llm.CONFIG.API_KEY_ENV]) {
+    console.error(`${llm.CONFIG.API_KEY_ENV} is not set`);
     process.exit(1);
   }
-  const client = new Anthropic({ maxRetries: 0, timeout: 60000 });
+  console.log(`Provider: ${llm.CONFIG.PROVIDER}, model: ${llm.CONFIG.MODEL}`);
 
   for (const url of urls) {
     console.log(`\n=== ${url}`);
@@ -52,7 +52,7 @@ async function main() {
     const result = await llm.extractGrantInfo(text, url, {
       saveRejectedGrant: async () => {},
       createMessage: async (params) => {
-        const response = await client.messages.create(params);
+        const response = await llm.createMessage(params);
         raw = response.content.find(block => block.type === 'text')?.text ?? `(stop_reason: ${response.stop_reason})`;
         return response;
       }
